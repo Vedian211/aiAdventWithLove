@@ -74,6 +74,13 @@ dmypy.json
 # Conversation history database
 src/aiadvent/history/
 
+# Scheduler database
+scheduler.db
+demo_scheduler.db
+
+# Output artifacts
+output/
+
 # Test scripts
 test_*.py
 demo_cli.sh
