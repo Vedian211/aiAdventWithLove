@@ -52,7 +52,7 @@ async def test_pipeline():
     query = "What are the main benefits of using microservices architecture?"
 
     # --- Step 1: search ---
-    print(f"1️⃣  search(query=\"{query[:50]}...\")")
+    print(f"1️⃣  search(query=\"{query}\")")
     search_result = await agent.call_mcp_tool("search", {"query": query})
     assert isinstance(search_result, str), "search should return string"
     assert len(search_result) > 100, f"search result too short: {len(search_result)} chars"
@@ -65,6 +65,7 @@ async def test_pipeline():
     assert len(summary) > 50, f"summary too short: {len(summary)} chars"
     assert len(summary) < len(search_result), "summary should be shorter than original"
     print(f"   ✅ Got {len(summary)} chars (compressed from {len(search_result)})")
+    print(f"   📝 Summary:\n{summary}")
 
     # --- Step 3: save_to_file (input = summarize output) ---
     filename = "test_pipeline_result.txt"

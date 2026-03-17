@@ -146,9 +146,7 @@ async def test_pipeline_order():
         pass
     from pathlib import Path
     out = Path(__file__).resolve().parents[1] / "output" / "asyncio_summary.txt"
-    if out.exists():
-        out.unlink()
-        print("   🧹 Cleaned up output file")
+    print(f"   📄 Summary file: {out}")
 
     print("   ✅ Scenario 2 passed!\n")
 
