@@ -8,6 +8,7 @@ from .loader import load_directory
 from .chunker import chunk_documents
 from .embedder import get_embedder
 from .store import VectorStore
+from .rag import ask_rag, ask_no_rag, get_llm
 
 DEFAULT_INDEX_DIR = os.path.join("data", "index")
 
@@ -83,6 +84,32 @@ def cmd_compare(args):
         print()
 
 
+def cmd_ask(args):
+    llm = get_llm(args.llm, model=args.llm_model) if args.llm_model else get_llm(args.llm)
+
+    if args.mode in ("rag", "compare"):
+        index_dir = os.path.join(args.index_dir, args.strategy)
+        store = VectorStore()
+        store.load(index_dir)
+        embedder = get_embedder(args.embedder)
+
+    if args.mode in ("rag", "compare"):
+        result = ask_rag(args.query, store, embedder, llm, top_k=args.top_k)
+        print(f"🤖 RAG ответ (LLM: {llm.name()}):\n")
+        print(result.answer)
+        print(f"\n📚 Источники:")
+        for s in result.sources:
+            print(f"   [{s['distance']:.4f}] {s['source']}")
+
+    if args.mode == "compare":
+        print(f"\n{'='*60}\n")
+
+    if args.mode in ("no_rag", "compare"):
+        result_no = ask_no_rag(args.query, llm)
+        print(f"🤖 Ответ без RAG (LLM: {llm.name()}):\n")
+        print(result_no.answer)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Document indexer")
     sub = parser.add_subparsers(dest="command")
@@ -111,6 +138,17 @@ def main():
     c.add_argument("--chunk-size", type=int, default=1000)
     c.add_argument("--overlap", type=int, default=200)
 
+    # ask
+    a = sub.add_parser("ask", help="Ask a question (RAG / no-RAG / compare)")
+    a.add_argument("query", help="Question to ask")
+    a.add_argument("--mode", choices=["rag", "no_rag", "compare"], default="compare")
+    a.add_argument("--strategy", choices=["fixed", "structural"], default="fixed")
+    a.add_argument("--embedder", choices=["openai", "ollama"], default="openai")
+    a.add_argument("--llm", choices=["openai", "ollama"], default="openai")
+    a.add_argument("--llm-model", default=None, help="LLM model name")
+    a.add_argument("--top-k", type=int, default=5)
+    a.add_argument("--index-dir", default=DEFAULT_INDEX_DIR)
+
     args = parser.parse_args()
 
     if args.command == "build":
@@ -119,6 +157,8 @@ def main():
         cmd_search(args)
     elif args.command == "compare":
         cmd_compare(args)
+    elif args.command == "ask":
+        cmd_ask(args)
     else:
         parser.print_help()
 
