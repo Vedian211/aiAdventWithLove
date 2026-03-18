@@ -1,4 +1,4 @@
-"""RAG pipeline: question → search → augment → LLM → answer."""
+"""RAG pipeline: question → (rewrite) → search → (rerank/filter) → augment → LLM → answer."""
 
 import os
 from abc import ABC, abstractmethod
@@ -9,6 +9,7 @@ from openai import OpenAI
 
 from .embedder import Embedder, get_embedder
 from .store import VectorStore
+from .reranker import Reranker
 
 
 RAG_SYSTEM_PROMPT = """Ты помощник, который отвечает ТОЛЬКО на основе предоставленного контекста.
@@ -20,12 +21,20 @@ RAG_SYSTEM_PROMPT = """Ты помощник, который отвечает Т
 
 NO_RAG_SYSTEM_PROMPT = """Ты помощник, который отвечает на вопросы. Отвечай на языке вопроса."""
 
+REWRITE_SYSTEM_PROMPT = """You are a search query optimizer. Rewrite the user's question to improve vector search retrieval.
+Rules:
+- Keep the same language as the original question
+- Add relevant synonyms and technical terms
+- Make the query more specific
+- Reply with ONLY the rewritten query, nothing else"""
+
 
 @dataclass
 class RAGResult:
     answer: str
     sources: List[dict] = field(default_factory=list)
     mode: str = "rag"
+    rewritten_query: Optional[str] = None
 
 
 # --------------- LLM abstraction ---------------
@@ -94,11 +103,40 @@ def get_llm(provider: str = "openai", **kwargs) -> LLM:
         raise ValueError(f"Unknown LLM provider: {provider}")
 
 
+# --------------- Query rewrite ---------------
+
+def rewrite_query(question: str, llm: LLM) -> str:
+    return llm.generate(REWRITE_SYSTEM_PROMPT, question).strip()
+
+
 # --------------- RAG query ---------------
 
-def ask_rag(question: str, store: VectorStore, embedder: Embedder, llm: LLM, top_k: int = 5) -> RAGResult:
-    query_vec = embedder.embed([question])[0]
-    results = store.search(query_vec, top_k=top_k)
+def ask_rag(
+    question: str,
+    store: VectorStore,
+    embedder: Embedder,
+    llm: LLM,
+    top_k: int = 5,
+    reranker: Optional[Reranker] = None,
+    top_k_initial: Optional[int] = None,
+    use_rewrite: bool = False,
+) -> RAGResult:
+    rewritten = None
+    search_query = question
+
+    if use_rewrite:
+        rewritten = rewrite_query(question, llm)
+        search_query = rewritten
+
+    fetch_k = top_k_initial or (top_k * 3 if reranker else top_k)
+    query_vec = embedder.embed([search_query])[0]
+    results = store.search(query_vec, top_k=fetch_k)
+
+    if reranker:
+        results = reranker.rerank(question, results)
+        results = results[:top_k]
+    else:
+        results = results[:top_k]
 
     context_parts = []
     sources = []
@@ -112,7 +150,7 @@ def ask_rag(question: str, store: VectorStore, embedder: Embedder, llm: LLM, top
     user_prompt = f"Контекст:\n{context}\n\nВопрос: {question}"
 
     answer = llm.generate(RAG_SYSTEM_PROMPT, user_prompt)
-    return RAGResult(answer=answer, sources=sources, mode="rag")
+    return RAGResult(answer=answer, sources=sources, mode="rag", rewritten_query=rewritten)
 
 
 def ask_no_rag(question: str, llm: LLM) -> RAGResult:
