@@ -18,7 +18,7 @@ class Agent:
     TOKEN_LIMIT = 5000
     WARNING_THRESHOLD = 0.8
     
-    def __init__(self, api_key: str, model: str = "gpt-4o-mini", system_prompt: str = None, compression_enabled: bool = False, strategy: str = "sliding_window", mcp_server_config: Optional[MCPServerConfig] = None, mcp_server_configs: Optional[List[MCPServerConfig]] = None, base_url: str = None, provider: str = "openai"):
+    def __init__(self, api_key: str, model: str = "gpt-4o-mini", system_prompt: str = None, compression_enabled: bool = False, strategy: str = "sliding_window", mcp_server_config: Optional[MCPServerConfig] = None, mcp_server_configs: Optional[List[MCPServerConfig]] = None, base_url: str = None, provider: str = "openai", rag_store=None, rag_embedder=None, rag_threshold: float = 1.5):
         client_kwargs = {"api_key": api_key}
         if base_url:
             client_kwargs["base_url"] = base_url
@@ -82,6 +82,14 @@ class Agent:
         self.last_response_tokens = 0
         self.last_history_tokens = 0
         self.last_compression_stats = None
+        
+        # RAG integration
+        self.rag_store = rag_store
+        self.rag_embedder = rag_embedder
+        self.rag_threshold = rag_threshold
+        self.last_rag_sources = []
+        self.last_rag_quotes = []
+        self.last_rag_confident = True
         
         if system_prompt:
             self.messages.append(ChatCompletionSystemMessageParam(
@@ -314,13 +322,48 @@ class Agent:
         # Call AI with the generated prompt (skip auto phase detection)
         return self.think(prompt, skip_phase_detection=True)
     
+    def _rag_search(self, query: str) -> Optional[str]:
+        """Search RAG index and return context string, or None if not available/relevant."""
+        if not self.rag_store or not self.rag_embedder:
+            return None
+        
+        # Clean surrogates that can come from terminal input
+        query = query.encode('utf-8', errors='replace').decode('utf-8')
+        
+        query_vec = self.rag_embedder.embed([query])[0]
+        results = self.rag_store.search(query_vec, top_k=5)
+        
+        # Filter by relevance threshold
+        relevant = [(chunk, dist) for chunk, dist in results if dist <= self.rag_threshold]
+        
+        # Store sources for display
+        self.last_rag_sources = [
+            {"source": f"{c['metadata'].get('title', '?')} | {c['metadata'].get('section', '')}", "distance": d}
+            for c, d in results
+        ]
+        
+        if not relevant:
+            self.last_rag_confident = False
+            self.last_rag_quotes = []
+            return None
+        
+        self.last_rag_confident = True
+        context_parts = []
+        for chunk, dist in relevant:
+            meta = chunk["metadata"]
+            source_label = f"{meta.get('title', '?')} | {meta.get('section', '')}"
+            context_parts.append(f"[Источник: {source_label}]\n{chunk['text']}")
+        
+        return "\n\n---\n\n".join(context_parts)
+    
     def _prepare_messages(self):
         """Prepare messages based on active strategy"""
         # Memory layers strategy
         if self.memory_manager:
-            return self.memory_manager.build_context_for_prompt(
+            messages = self.memory_manager.build_context_for_prompt(
                 self.messages[-1]["content"] if self.messages and self.messages[-1]["role"] != "system" else ""
             )
+            return self._inject_rag_context(messages)
         
         # Sticky facts strategy
         if self.sticky_facts_manager:
@@ -344,22 +387,56 @@ class Agent:
                 if msg["role"] != "system":
                     messages.append(msg)
             
-            return messages
+            return self._inject_rag_context(messages)
         
         # Branching strategy
         if self.branching_manager:
             # Update current branch with latest messages
             self.branching_manager.update_current_branch(self.messages)
-            return self.messages
+            return self._inject_rag_context(self.messages)
         
         # Sliding window strategy (compression)
         if self.compression_enabled and self.compressor:
             messages = self.compressor.compress(self.messages, self.token_counter)
             self.last_compression_stats = self.compressor.get_stats()
-            return messages
+            return self._inject_rag_context(messages)
         
         # Default: return all messages
-        return self.messages
+        return self._inject_rag_context(self.messages)
+    
+    def _inject_rag_context(self, messages):
+        """Inject RAG context into the last user message if RAG is enabled."""
+        if not self.rag_store or not self.rag_embedder:
+            return messages
+        
+        # Find last user message
+        last_user_query = None
+        for msg in reversed(messages):
+            if msg.get("role") == "user":
+                last_user_query = msg["content"]
+                break
+        
+        if not last_user_query:
+            return messages
+        
+        rag_context = self._rag_search(last_user_query)
+        if not rag_context:
+            return messages
+        
+        # Build augmented messages: replace last user message with context + question
+        augmented = []
+        replaced = False
+        for msg in reversed(messages):
+            if not replaced and msg.get("role") == "user":
+                augmented.append(ChatCompletionUserMessageParam(
+                    role="user",
+                    content=f"Контекст из базы знаний:\n{rag_context}\n\nВопрос пользователя: {msg['content']}"
+                ))
+                replaced = True
+            else:
+                augmented.append(msg)
+        augmented.reverse()
+        return augmented
     
     def respond(self, user_input: str) -> str:
         """Public interface for getting agent response"""
@@ -440,6 +517,9 @@ class Agent:
             self.task_state.step = task_state_data.get("step", 0)
             self.task_state.total_steps = task_state_data.get("total_steps", 0)
             self.task_state.action_description = task_state_data.get("action_description", "")
+        
+        # Restore strict phase enforcement flag
+        self.task_state._strict_phases_enabled = self.invariants_manager.has_phase_sequence_invariant(session_id)
         
         # Rebuild system prompt with invariants
         self._rebuild_system_prompt()

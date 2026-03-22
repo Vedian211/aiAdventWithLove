@@ -48,6 +48,7 @@ def select_or_create_session(agent: Agent) -> bool:
                 
                 if phase_choice == 'y':
                     invariant_id = agent.invariants_manager.create_phase_sequence_invariant(agent.session_id)
+                    agent.task_state._strict_phases_enabled = True
                     print(f"✓ Strict phase enforcement enabled (Invariant ID: {invariant_id})")
                     # Rebuild system prompt to include the invariant
                     agent._rebuild_system_prompt()
@@ -195,28 +196,62 @@ def start():
         return
     api_key, model, base_url, provider = result
     
-    # Parse strategy argument
+    # Parse strategy argument (skip --flag arguments)
     strategy = "sliding_window"  # default
-    if len(sys.argv) > 2:
-        arg_strategy = sys.argv[2].lower()
-        if arg_strategy in ["sliding_window", "sticky_facts", "branching"]:
-            strategy = arg_strategy
-        else:
-            print(f"Unknown strategy: {arg_strategy}")
-            print("Available strategies: sliding_window, sticky_facts, branching")
-            return
+    for i in range(2, len(sys.argv)):
+        arg = sys.argv[i]
+        if arg.startswith("--"):
+            break  # skip named flags
+        if arg in ["sliding_window", "sticky_facts", "branching"]:
+            strategy = arg
+            break
     
     # Enable compression only for sliding_window (for now)
     compression_enabled = (strategy == "sliding_window")
     
+    # RAG setup (optional)
+    rag_store = None
+    rag_embedder = None
+    index_dir = os.getenv("RAG_INDEX_DIR")
+    if not index_dir:
+        # Check CLI args for --index-dir
+        for i, arg in enumerate(sys.argv):
+            if arg == "--index-dir" and i + 1 < len(sys.argv):
+                index_dir = sys.argv[i + 1]
+                break
+    
+    if index_dir and os.path.exists(index_dir):
+        try:
+            from aiadvent.indexer.store import VectorStore
+            from aiadvent.indexer.embedder import get_embedder
+            rag_store = VectorStore()
+            rag_store.load(index_dir)
+            # Determine embedder from stored index metadata
+            embedder_name = rag_store.embedder_name
+            if "ollama" in embedder_name:
+                rag_embedder = get_embedder("ollama")
+            else:
+                rag_embedder = get_embedder("openai")
+            print(f"✓ RAG enabled: {rag_store.size} chunks from {index_dir}")
+        except Exception as e:
+            print(f"⚠️  RAG index load failed: {e}")
+            rag_store = None
+            rag_embedder = None
+    
+    rag_system_suffix = ""
+    if rag_store:
+        rag_system_suffix = "\n\nУ тебя есть доступ к базе знаний. При ответе на вопросы используй предоставленный контекст из базы знаний. Указывай источники информации."
+    
     agent = Agent(
         api_key=api_key,
         model=model,
-        system_prompt="You are a helpful AI assistant using a Branching Dialogue strategy." if strategy == "branching" else "You are a helpful AI assistant.",
+        system_prompt=("You are a helpful AI assistant using a Branching Dialogue strategy." if strategy == "branching" else "You are a helpful AI assistant.") + rag_system_suffix,
         compression_enabled=compression_enabled,
         strategy=strategy,
         base_url=base_url,
         provider=provider,
+        rag_store=rag_store,
+        rag_embedder=rag_embedder,
     )
     
     # Session selection
@@ -738,6 +773,16 @@ def start():
                 confirmation_prompt = agent.task_state.get_confirmation_prompt()
                 if confirmation_prompt:
                     console.print(confirmation_prompt)
+                
+                # Display RAG sources if available
+                if agent.rag_store and agent.last_rag_sources:
+                    if not agent.last_rag_confident:
+                        console.print("\n⚠️  Низкая релевантность контекста в базе знаний", style="yellow")
+                    else:
+                        console.print("\n📚 Источники:", style="cyan")
+                        for s in agent.last_rag_sources:
+                            if s["distance"] <= agent.rag_threshold:
+                                console.print(f"   [{s['distance']:.4f}] {s['source']}", style="dim")
                 
                 # Add response to agent's history (without confirmation prompt)
                 agent.add_message("assistant", response_content)

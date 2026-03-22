@@ -25,6 +25,7 @@ class TaskStateMachine:
         self.model = model
         self.conversation_context = []
         self.max_context_size = 10  # Keep last 10 exchanges
+        self._strict_phases_enabled = False
         
         # Initialize transition control components
         self.approval_gates = ApprovalGates()
@@ -241,7 +242,11 @@ Respond with JSON only:
         return phase_sequence.get(self.phase)
     
     def get_confirmation_prompt(self) -> str:
-        """Get prompt asking user to confirm transition to next phase"""
+        """Get prompt asking user to confirm transition to next phase.
+        Only shown when strict phase enforcement is enabled."""
+        if not self._strict_phases_enabled:
+            return ""
+        
         next_phase = self.get_next_phase()
         if not next_phase:
             return ""
