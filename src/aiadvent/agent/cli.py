@@ -133,12 +133,67 @@ def delete_session_command():
         print("\nCancelled.")
 
 
+def select_provider_and_model():
+    """Select LLM provider and model. Returns (api_key, model, base_url, provider)."""
+    print("\n=== Select LLM Provider ===")
+    print("1. OpenAI")
+    print("2. Ollama (local)")
+
+    while True:
+        choice = input("\nSelect provider (1/2): ").strip()
+        if choice in ("1", "2"):
+            break
+        print("Invalid choice.")
+
+    if choice == "1":
+        api_key = os.getenv("OPENAI_API_KEY")
+        if not api_key:
+            print("Error: Please set OPENAI_API_KEY environment variable")
+            return None
+        print("\nChoose model:")
+        print("1 - gpt-4o-mini")
+        print("2 - gpt-4o")
+        print("3 - gpt-4.1-nano")
+        while True:
+            m = input("Enter choice: ").strip()
+            models = {"1": "gpt-4o-mini", "2": "gpt-4o", "3": "gpt-4.1-nano"}
+            if m in models:
+                return api_key, models[m], None, "openai"
+            print("Invalid choice.")
+    else:
+        # Ollama — list available models
+        try:
+            import requests
+            resp = requests.get("http://localhost:11434/api/tags", timeout=5)
+            resp.raise_for_status()
+            ollama_models = [m["name"] for m in resp.json().get("models", [])]
+        except Exception:
+            print("Error: Cannot connect to Ollama. Is it running? (ollama serve)")
+            return None
+
+        if not ollama_models:
+            print("No models found. Pull one first: ollama pull llama3.2")
+            return None
+
+        print("\nAvailable Ollama models:")
+        for idx, name in enumerate(ollama_models, 1):
+            print(f"  {idx}. {name}")
+
+        while True:
+            m = input("\nSelect model: ").strip()
+            try:
+                model = ollama_models[int(m) - 1]
+                return "ollama", model, "http://localhost:11434/v1", "ollama"
+            except (ValueError, IndexError):
+                print("Invalid choice.")
+
+
 def start():
     """Start the AI agent interactive session"""
-    api_key = os.getenv("OPENAI_API_KEY")
-    if not api_key:
-        print("Error: Please set OPENAI_API_KEY environment variable")
+    result = select_provider_and_model()
+    if not result:
         return
+    api_key, model, base_url, provider = result
     
     # Parse strategy argument
     strategy = "sliding_window"  # default
@@ -156,10 +211,12 @@ def start():
     
     agent = Agent(
         api_key=api_key,
-        model="gpt-4o-mini",
+        model=model,
         system_prompt="You are a helpful AI assistant using a Branching Dialogue strategy." if strategy == "branching" else "You are a helpful AI assistant.",
         compression_enabled=compression_enabled,
-        strategy=strategy
+        strategy=strategy,
+        base_url=base_url,
+        provider=provider,
     )
     
     # Session selection

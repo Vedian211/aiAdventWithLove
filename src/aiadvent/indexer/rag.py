@@ -1,6 +1,8 @@
 """RAG pipeline: question → (rewrite) → search → (rerank/filter) → augment → LLM → answer."""
 
+import json
 import os
+import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import List, Optional
@@ -12,12 +14,28 @@ from .store import VectorStore
 from .reranker import Reranker
 
 
+DEFAULT_RELEVANCE_THRESHOLD = 1.5
+
 RAG_SYSTEM_PROMPT = """Ты помощник, который отвечает ТОЛЬКО на основе предоставленного контекста.
+
 Правила:
 - Используй только информацию из контекста ниже
-- Если ответа нет в контексте, скажи "В предоставленных документах нет информации по этому вопросу"
-- Указывай источник (имя файла) для ключевых утверждений
-- Отвечай на языке вопроса"""
+- Если ответа нет в контексте, скажи "НЕ ЗНАЮ" и попроси уточнить вопрос
+- Отвечай на языке вопроса
+
+Формат ответа — строго JSON:
+{
+  "answer": "твой ответ здесь",
+  "quotes": [
+    {"text": "точная цитата из контекста", "source": "имя файла | секция"},
+    ...
+  ]
+}
+
+Требования к цитатам:
+- Каждое утверждение подкрепляй цитатой — точным фрагментом из контекста
+- Минимум 1 цитата на ответ
+- Цитата должна быть дословной копией текста из контекста"""
 
 NO_RAG_SYSTEM_PROMPT = """Ты помощник, который отвечает на вопросы. Отвечай на языке вопроса."""
 
@@ -33,7 +51,9 @@ Rules:
 class RAGResult:
     answer: str
     sources: List[dict] = field(default_factory=list)
+    quotes: List[dict] = field(default_factory=list)
     mode: str = "rag"
+    confident: bool = True
     rewritten_query: Optional[str] = None
 
 
@@ -109,6 +129,24 @@ def rewrite_query(question: str, llm: LLM) -> str:
     return llm.generate(REWRITE_SYSTEM_PROMPT, question).strip()
 
 
+# --------------- Response parsing ---------------
+
+def _parse_rag_response(raw: str) -> dict:
+    """Parse structured JSON response from LLM. Fallback to raw text."""
+    # Try to extract JSON from response (model may wrap it in markdown)
+    json_match = re.search(r'\{[\s\S]*\}', raw)
+    if json_match:
+        try:
+            data = json.loads(json_match.group())
+            return {
+                "answer": data.get("answer", raw),
+                "quotes": data.get("quotes", []),
+            }
+        except json.JSONDecodeError:
+            pass
+    return {"answer": raw, "quotes": []}
+
+
 # --------------- RAG query ---------------
 
 def ask_rag(
@@ -120,6 +158,7 @@ def ask_rag(
     reranker: Optional[Reranker] = None,
     top_k_initial: Optional[int] = None,
     use_rewrite: bool = False,
+    relevance_threshold: float = DEFAULT_RELEVANCE_THRESHOLD,
 ) -> RAGResult:
     rewritten = None
     search_query = question
@@ -138,21 +177,50 @@ def ask_rag(
     else:
         results = results[:top_k]
 
-    context_parts = []
+    # Filter by relevance threshold
+    relevant = [(chunk, dist) for chunk, dist in results if dist <= relevance_threshold]
+
     sources = []
     for chunk, dist in results:
         meta = chunk["metadata"]
+        sources.append({
+            "source": f"{meta.get('title', '?')} | {meta.get('section', '')}",
+            "distance": dist,
+        })
+
+    # If no relevant chunks — return "don't know"
+    if not relevant:
+        return RAGResult(
+            answer="Не удалось найти достаточно релевантную информацию. Пожалуйста, уточните вопрос.",
+            sources=sources,
+            quotes=[],
+            mode="rag",
+            confident=False,
+            rewritten_query=rewritten,
+        )
+
+    context_parts = []
+    for chunk, dist in relevant:
+        meta = chunk["metadata"]
         source_label = f"{meta.get('title', '?')} | {meta.get('section', '')}"
         context_parts.append(f"[Источник: {source_label}]\n{chunk['text']}")
-        sources.append({"source": source_label, "distance": dist})
 
     context = "\n\n---\n\n".join(context_parts)
     user_prompt = f"Контекст:\n{context}\n\nВопрос: {question}"
 
-    answer = llm.generate(RAG_SYSTEM_PROMPT, user_prompt)
-    return RAGResult(answer=answer, sources=sources, mode="rag", rewritten_query=rewritten)
+    raw_answer = llm.generate(RAG_SYSTEM_PROMPT, user_prompt)
+    parsed = _parse_rag_response(raw_answer)
+
+    return RAGResult(
+        answer=parsed["answer"],
+        sources=sources,
+        quotes=parsed["quotes"],
+        mode="rag",
+        confident=True,
+        rewritten_query=rewritten,
+    )
 
 
 def ask_no_rag(question: str, llm: LLM) -> RAGResult:
     answer = llm.generate(NO_RAG_SYSTEM_PROMPT, question)
-    return RAGResult(answer=answer, sources=[], mode="no_rag")
+    return RAGResult(answer=answer, sources=[], quotes=[], mode="no_rag", confident=True)

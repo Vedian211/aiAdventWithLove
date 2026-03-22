@@ -18,9 +18,13 @@ class Agent:
     TOKEN_LIMIT = 5000
     WARNING_THRESHOLD = 0.8
     
-    def __init__(self, api_key: str, model: str = "gpt-4o-mini", system_prompt: str = None, compression_enabled: bool = False, strategy: str = "sliding_window", mcp_server_config: Optional[MCPServerConfig] = None, mcp_server_configs: Optional[List[MCPServerConfig]] = None):
-        self.client = OpenAI(api_key=api_key)
+    def __init__(self, api_key: str, model: str = "gpt-4o-mini", system_prompt: str = None, compression_enabled: bool = False, strategy: str = "sliding_window", mcp_server_config: Optional[MCPServerConfig] = None, mcp_server_configs: Optional[List[MCPServerConfig]] = None, base_url: str = None, provider: str = "openai"):
+        client_kwargs = {"api_key": api_key}
+        if base_url:
+            client_kwargs["base_url"] = base_url
+        self.client = OpenAI(**client_kwargs)
         self.model = model
+        self.provider = provider
         self.system_prompt = system_prompt
         self.messages = []
         self.encoding = tiktoken.get_encoding("cl100k_base")
@@ -205,12 +209,15 @@ class Agent:
         # Count full history tokens (before response)
         self.last_history_tokens = self.token_counter.count_messages(self.messages)
         
-        stream = self.client.chat.completions.create(
-            model=self.model,
-            messages=messages_to_send,
-            stream=True,
-            stream_options={"include_usage": True}
-        )
+        kwargs = {
+            "model": self.model,
+            "messages": messages_to_send,
+            "stream": True,
+        }
+        if self.provider == "openai":
+            kwargs["stream_options"] = {"include_usage": True}
+        
+        stream = self.client.chat.completions.create(**kwargs)
         
         return stream
     

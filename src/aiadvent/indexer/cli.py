@@ -117,9 +117,16 @@ def cmd_ask(args):
         if args.rewrite:
             label += " + rewrite"
         print(f"🤖 {label} (LLM: {llm.name()}):\n")
+        if not result.confident:
+            print(f"⚠️  Низкая релевантность контекста\n")
         if result.rewritten_query:
             print(f"🔄 Rewritten query: {result.rewritten_query}\n")
         print(result.answer)
+        if result.quotes:
+            print(f"\n💬 Цитаты:")
+            for q in result.quotes:
+                print(f"   > \"{q['text']}\"")
+                print(f"     — {q.get('source', '?')}")
         print(f"\n📚 Источники:")
         for s in result.sources:
             print(f"   [{s['distance']:.4f}] {s['source']}")

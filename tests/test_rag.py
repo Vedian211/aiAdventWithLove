@@ -130,9 +130,15 @@ def main():
         rag_hits = count_keyword_hits(rag_result.answer, q["expected_keywords"])
         no_rag_hits = count_keyword_hits(no_rag_result.answer, q["expected_keywords"])
         sources_ok = check_sources(rag_result.sources, q["expected_sources"])
+        has_quotes = len(rag_result.quotes) > 0
 
-        print(f"\n🤖 RAG ({rag_hits}/{len(q['expected_keywords'])} keywords, sources: {'✅' if sources_ok else '❌'}):")
+        print(f"\n🤖 RAG ({rag_hits}/{len(q['expected_keywords'])} kw, src: {'✅' if sources_ok else '❌'}, quotes: {'✅' if has_quotes else '❌'} [{len(rag_result.quotes)}]):")
         print(rag_result.answer)
+        if rag_result.quotes:
+            print(f"\n💬 Цитаты:")
+            for qt in rag_result.quotes:
+                print(f"   > \"{qt['text']}\"")
+                print(f"     — {qt.get('source', '?')}")
         print(f"\n📚 Источники:")
         for s in rag_result.sources:
             print(f"   [{s['distance']:.4f}] {s['source']}")
@@ -146,36 +152,52 @@ def main():
             "rag_hits": rag_hits,
             "no_rag_hits": no_rag_hits,
             "sources_ok": sources_ok,
+            "has_quotes": has_quotes,
+            "num_quotes": len(rag_result.quotes),
         })
+
+    # Anti-hallucination test: irrelevant question
+    print(f"{'='*70}")
+    print(f"❓ [ANTI-HALLUCINATION] Какая погода в Киеве?")
+    print(f"{'='*70}")
+    irrelevant = ask_rag("Какая погода в Киеве?", store, embedder, llm, top_k=5)
+    anti_hallucination_ok = not irrelevant.confident
+    print(f"\n🛡️ Confident: {irrelevant.confident} (expected: False) → {'✅' if anti_hallucination_ok else '❌'}")
+    print(f"   Answer: {irrelevant.answer}")
+    print()
 
     # Summary table
     print(f"\n{'='*70}")
     print(f"📋 SUMMARY: RAG vs No-RAG")
     print(f"{'='*70}")
 
-    row = "{:<45} {:>10} {:>10} {:>10}"
-    print(row.format("Question", "RAG", "No-RAG", "Sources"))
-    print("-" * 77)
+    row = "{:<45} {:>10} {:>10} {:>8} {:>8}"
+    print(row.format("Question", "RAG", "No-RAG", "Sources", "Quotes"))
+    print("-" * 83)
 
-    total_rag = total_no_rag = total_kw = sources_pass = 0
+    total_rag = total_no_rag = total_kw = sources_pass = quotes_pass = 0
     for r in results:
         label = r["question"][:43] + ".." if len(r["question"]) > 45 else r["question"]
         rag_str = f"{r['rag_hits']}/{r['total_kw']}"
         no_rag_str = f"{r['no_rag_hits']}/{r['total_kw']}"
         src_str = "✅" if r["sources_ok"] else "❌"
-        print(row.format(label, rag_str, no_rag_str, src_str))
+        qt_str = f"✅ ({r['num_quotes']})" if r["has_quotes"] else "❌"
+        print(row.format(label, rag_str, no_rag_str, src_str, qt_str))
         total_rag += r["rag_hits"]
         total_no_rag += r["no_rag_hits"]
         total_kw += r["total_kw"]
         sources_pass += 1 if r["sources_ok"] else 0
+        quotes_pass += 1 if r["has_quotes"] else 0
 
-    print("-" * 77)
+    print("-" * 83)
     print(row.format(
         "TOTAL",
         f"{total_rag}/{total_kw} ({100*total_rag//total_kw}%)",
         f"{total_no_rag}/{total_kw} ({100*total_no_rag//total_kw}%)",
         f"{sources_pass}/10",
+        f"{quotes_pass}/10",
     ))
+    print(f"\n🛡️ Anti-hallucination: {'✅ PASS' if anti_hallucination_ok else '❌ FAIL'}")
 
     print(f"\n✅ RAG test complete!")
 

@@ -11,11 +11,8 @@ from aiadvent.strategies import strategy_1, strategy_2, strategy_3, strategy_4
 
 # noinspection PyTypeChecker
 def main():
-    # Get API key from environment variable
+    # Get API key from environment variable (needed for OpenAI, optional for Ollama)
     api_key = os.getenv("OPENAI_API_KEY")
-    if not api_key:
-        print("Error: Please set OPENAI_API_KEY environment variable")
-        return
 
     # Parse parameters
     strategy = None
@@ -45,27 +42,64 @@ def main():
                 return
         i += 1
 
-    client = OpenAI(api_key=api_key)
-    
-    # Model selection
-    model_options = {
-        "1": ("gpt-4.1-nano", "Most affordable option. Fast and efficient for everyday tasks with good quality responses."),
-        "2": ("o4-mini", "Balanced performance and cost. Excellent reasoning capabilities for complex questions."),
-        "3": ("gpt-5.2", "Premium model with advanced reasoning. Best for complex problem-solving and detailed analysis.")
-    }
-    
-    print("Choose a model:")
-    print("1 - gpt-4.1-nano (cheapest)")
-    print("2 - o4-mini (medium)")
-    print("3 - gpt-5.2 (most expensive)")
+    # Provider selection
+    print("Choose provider:")
+    print("1 - OpenAI")
+    print("2 - Ollama (local)")
     
     while True:
-        choice = input("Enter 1, 2, or 3: ").strip()
-        if choice in model_options:
-            selected_model, description = model_options[choice]
-            print(f"\n{description}")
+        prov_choice = input("Enter 1 or 2: ").strip()
+        if prov_choice in ("1", "2"):
             break
-        print("Invalid choice. Please enter 1, 2, or 3.")
+        print("Invalid choice.")
+    
+    if prov_choice == "2":
+        try:
+            import requests as _req
+            resp = _req.get("http://localhost:11434/api/tags", timeout=5)
+            resp.raise_for_status()
+            ollama_models = [m["name"] for m in resp.json().get("models", [])]
+        except Exception:
+            print("Error: Cannot connect to Ollama. Is it running?")
+            return
+        if not ollama_models:
+            print("No Ollama models found. Pull one first: ollama pull llama3.2")
+            return
+        print("\nAvailable Ollama models:")
+        for idx, name in enumerate(ollama_models, 1):
+            print(f"  {idx}. {name}")
+        while True:
+            m = input("Select model: ").strip()
+            try:
+                selected_model = ollama_models[int(m) - 1]
+                break
+            except (ValueError, IndexError):
+                print("Invalid choice.")
+        client = OpenAI(base_url="http://localhost:11434/v1", api_key="ollama")
+    else:
+        if not api_key:
+            print("Error: Please set OPENAI_API_KEY environment variable")
+            return
+        client = OpenAI(api_key=api_key)
+        # Model selection
+        model_options = {
+            "1": ("gpt-4.1-nano", "Most affordable option. Fast and efficient for everyday tasks with good quality responses."),
+            "2": ("o4-mini", "Balanced performance and cost. Excellent reasoning capabilities for complex questions."),
+            "3": ("gpt-5.2", "Premium model with advanced reasoning. Best for complex problem-solving and detailed analysis.")
+        }
+        
+        print("Choose a model:")
+        print("1 - gpt-4.1-nano (cheapest)")
+        print("2 - o4-mini (medium)")
+        print("3 - gpt-5.2 (most expensive)")
+        
+        while True:
+            choice = input("Enter 1, 2, or 3: ").strip()
+            if choice in model_options:
+                selected_model, description = model_options[choice]
+                print(f"\n{description}")
+                break
+            print("Invalid choice. Please enter 1, 2, or 3.")
     
     print(f"Using model: {selected_model}\n")
     
