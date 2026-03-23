@@ -82,12 +82,6 @@ async def main():
 asyncio.run(main())
 ```
 
-### 3. Запуск примера
-
-```bash
-python examples/use_scheduler_with_agent.py
-```
-
 ## MCP Tools
 
 ### schedule_reminder
@@ -152,8 +146,6 @@ scheduler/
 mcp_server/
 └── scheduler_server.py  # MCP сервер
 
-examples/
-└── use_scheduler_with_agent.py  # Пример использования
 ```
 
 ## База данных

@@ -162,6 +162,7 @@ class Agent:
     
     def add_message(self, role: str, content: str):
         """Add a message to conversation history"""
+        content = content.encode('utf-8', errors='surrogateescape').decode('utf-8', errors='replace')
         if role == "user":
             self.messages.append(ChatCompletionUserMessageParam(role="user", content=content))
         elif role == "assistant":
@@ -482,15 +483,16 @@ class Agent:
         
         # Restore conversation messages
         for msg in session_data["messages"]:
+            content = msg["content"].encode('utf-8', errors='surrogateescape').decode('utf-8', errors='replace')
             if msg["role"] == "user":
                 self.messages.append(ChatCompletionUserMessageParam(
                     role="user",
-                    content=msg["content"]
+                    content=content
                 ))
             elif msg["role"] == "assistant":
                 self.messages.append(ChatCompletionAssistantMessageParam(
                     role="assistant",
-                    content=msg["content"]
+                    content=content
                 ))
         
         # Restore facts if using sticky facts strategy

@@ -212,7 +212,7 @@ Respond with JSON only:
     
     def get_display(self) -> str:
         """Get formatted state for display"""
-        if not self.phase:
+        if not self.phase or not self._strict_phases_enabled:
             return ""
         
         if self.total_steps > 0:

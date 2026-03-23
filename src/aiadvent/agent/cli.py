@@ -306,7 +306,7 @@ def start():
             prompt += " > "
             
             console.print(prompt, style="bold green", end="")
-            user_input = input()
+            user_input = input().strip()
             
             if user_input.lower() in ['/exit', '/quit']:
                 print(f"\nTotal tokens used in session: {agent.total_tokens_used}")

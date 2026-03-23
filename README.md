@@ -41,23 +41,6 @@ scheduler start
 ```
 Background worker for scheduled tasks, reminders, and periodic data collection. See [Scheduler Documentation](src/aiadvent/scheduler/README.md) for details.
 
-### Ask AI (Simple Query Tool)
-```bash
-ask-ai
-```
-Simple CLI for one-off questions with strategy selection:
-- `-p1`: Simple API call
-- `-p2`: Step-by-step solving
-- `-p3`: Auto-prompt optimization
-- `-p4`: Group of experts (parallel)
-- `-t <value>`: Set temperature (0-2)
-
-### Compare Models
-```bash
-compare-models
-```
-Compare responses from different AI models side-by-side.
-
 ## Features
 
 ### Session Management
