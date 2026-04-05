@@ -15,7 +15,8 @@ from .mcp.config import MCPServerConfig
 class Agent:
     """AI Agent that encapsulates OpenAI API interactions and maintains conversation state"""
     
-    TOKEN_LIMIT = 5000
+    DEFAULT_TOKEN_LIMIT = 5000
+    OLLAMA_TOKEN_LIMIT = 8192
     WARNING_THRESHOLD = 0.8
     
     def __init__(self, api_key: str, model: str = "gpt-4o-mini", system_prompt: str = None, compression_enabled: bool = False, strategy: str = "sliding_window", mcp_server_config: Optional[MCPServerConfig] = None, mcp_server_configs: Optional[List[MCPServerConfig]] = None, base_url: str = None, provider: str = "openai", rag_store=None, rag_embedder=None, rag_threshold: float = 1.5):
@@ -25,6 +26,7 @@ class Agent:
         self.client = OpenAI(**client_kwargs)
         self.model = model
         self.provider = provider
+        self.TOKEN_LIMIT = self.OLLAMA_TOKEN_LIMIT if provider == "ollama" else self.DEFAULT_TOKEN_LIMIT
         self.system_prompt = system_prompt
         self.messages = []
         self.encoding = tiktoken.get_encoding("cl100k_base")
@@ -226,7 +228,13 @@ class Agent:
         if self.provider == "openai":
             kwargs["stream_options"] = {"include_usage": True}
         
-        stream = self.client.chat.completions.create(**kwargs)
+        try:
+            stream = self.client.chat.completions.create(**kwargs)
+        except Exception as e:
+            # Remove the user message we just added
+            if self.messages and self.messages[-1].get("role") == "user":
+                self.messages.pop()
+            raise ConnectionError(f"LLM connection failed: {e}")
         
         return stream
     
@@ -262,10 +270,15 @@ class Agent:
         # Count full history tokens (before response)
         self.last_history_tokens = self.token_counter.count_messages(self.messages)
         
-        response = self.client.chat.completions.create(
-            model=self.model,
-            messages=messages_to_send
-        )
+        try:
+            response = self.client.chat.completions.create(
+                model=self.model,
+                messages=messages_to_send
+            )
+        except Exception as e:
+            if self.messages and self.messages[-1].get("role") == "user":
+                self.messages.pop()
+            raise ConnectionError(f"LLM connection failed: {e}")
         
         assistant_message = response.choices[0].message.content
         

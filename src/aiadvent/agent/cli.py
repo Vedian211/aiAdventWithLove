@@ -254,6 +254,8 @@ def start():
         rag_embedder=rag_embedder,
     )
     
+    print(f"✓ Provider: {provider} | Model: {model} | Token limit: {agent.TOKEN_LIMIT}")
+    
     # Session selection
     if not select_or_create_session(agent):
         print("Goodbye!")
@@ -309,7 +311,8 @@ def start():
             user_input = input().strip()
             
             if user_input.lower() in ['/exit', '/quit']:
-                print(f"\nTotal tokens used in session: {agent.total_tokens_used}")
+                if agent.total_tokens_used:
+                    print(f"\nTotal tokens used in session: {agent.total_tokens_used}")
                 print("Goodbye!")
                 break
             
@@ -838,12 +841,17 @@ def start():
                     print(f"⚠️  Warning: Context window at {token_count}/{agent.TOKEN_LIMIT} tokens ({int(token_count/agent.TOKEN_LIMIT*100)}%)")
                     print("Consider using '/clear' to reset conversation history.\n")
                     
+            except ConnectionError as e:
+                console.print(f"\n⚠️  {e}", style="bold red")
+                console.print("Check that your LLM provider is running and accessible.\n", style="yellow")
+                continue
             except KeyboardInterrupt:
                 print("\n[Cancelled]\n")
                 continue
                 
     except KeyboardInterrupt:
-        print(f"\n\nTotal tokens used in session: {agent.total_tokens_used}")
+        if agent.total_tokens_used:
+            print(f"\n\nTotal tokens used in session: {agent.total_tokens_used}")
         print("Goodbye!")
 
 

@@ -6,6 +6,7 @@ An advanced AI conversational agent with memory management, context optimization
 
 - Python 3.8+
 - Virtual environment (recommended)
+- OpenAI API key **or** [Ollama](https://ollama.com) installed locally
 
 ## Setup
 
@@ -21,9 +22,30 @@ pip install -e .
 ```
 
 ### 3. Set Environment Variables
+For OpenAI:
 ```bash
 export OPENAI_API_KEY='your-openai-api-key-here'
 ```
+
+For local LLM (Ollama) — no API key needed.
+
+### 4. Local LLM Setup (Ollama)
+
+Install and start Ollama:
+```bash
+# Install (macOS)
+brew install ollama
+
+# Start the server
+ollama serve
+
+# Pull a model
+ollama pull llama3.2
+```
+
+When starting the agent, select "Ollama (local)" as the provider. The app will list all locally available models.
+
+Local LLM uses a token limit of 8192 (vs 5000 for OpenAI). No internet connection or API keys required.
 
 ## Usage
 
