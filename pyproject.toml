@@ -39,6 +39,7 @@ pipeline = "aiadvent.pipeline.cli:main"
 orchestrator = "aiadvent.orchestrator.cli:main"
 indexer = "aiadvent.indexer.cli:main"
 llm-server = "aiadvent.server.run:main"
+reviewer = "aiadvent.reviewer.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
