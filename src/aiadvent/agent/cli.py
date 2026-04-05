@@ -196,6 +196,15 @@ def start():
         return
     api_key, model, base_url, provider = result
     
+    # Parse optional LLM parameters from CLI args
+    temperature = None
+    max_tokens = None
+    for i, arg in enumerate(sys.argv):
+        if arg == "--temperature" and i + 1 < len(sys.argv):
+            temperature = float(sys.argv[i + 1])
+        elif arg == "--max-tokens" and i + 1 < len(sys.argv):
+            max_tokens = int(sys.argv[i + 1])
+    
     # Parse strategy argument (skip --flag arguments)
     strategy = "sliding_window"  # default
     for i in range(2, len(sys.argv)):
@@ -252,9 +261,16 @@ def start():
         provider=provider,
         rag_store=rag_store,
         rag_embedder=rag_embedder,
+        temperature=temperature,
+        max_tokens=max_tokens,
     )
     
-    print(f"✓ Provider: {provider} | Model: {model} | Token limit: {agent.TOKEN_LIMIT}")
+    info = f"✓ Provider: {provider} | Model: {model} | Token limit: {agent.TOKEN_LIMIT}"
+    if temperature is not None:
+        info += f" | Temperature: {temperature}"
+    if max_tokens is not None:
+        info += f" | Max tokens: {max_tokens}"
+    print(info)
     
     # Session selection
     if not select_or_create_session(agent):

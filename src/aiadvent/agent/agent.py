@@ -19,7 +19,7 @@ class Agent:
     OLLAMA_TOKEN_LIMIT = 8192
     WARNING_THRESHOLD = 0.8
     
-    def __init__(self, api_key: str, model: str = "gpt-4o-mini", system_prompt: str = None, compression_enabled: bool = False, strategy: str = "sliding_window", mcp_server_config: Optional[MCPServerConfig] = None, mcp_server_configs: Optional[List[MCPServerConfig]] = None, base_url: str = None, provider: str = "openai", rag_store=None, rag_embedder=None, rag_threshold: float = 1.5):
+    def __init__(self, api_key: str, model: str = "gpt-4o-mini", system_prompt: str = None, compression_enabled: bool = False, strategy: str = "sliding_window", mcp_server_config: Optional[MCPServerConfig] = None, mcp_server_configs: Optional[List[MCPServerConfig]] = None, base_url: str = None, provider: str = "openai", rag_store=None, rag_embedder=None, rag_threshold: float = 1.5, temperature: float = None, max_tokens: int = None):
         client_kwargs = {"api_key": api_key}
         if base_url:
             client_kwargs["base_url"] = base_url
@@ -27,6 +27,8 @@ class Agent:
         self.model = model
         self.provider = provider
         self.TOKEN_LIMIT = self.OLLAMA_TOKEN_LIMIT if provider == "ollama" else self.DEFAULT_TOKEN_LIMIT
+        self.temperature = temperature
+        self.max_tokens = max_tokens
         self.system_prompt = system_prompt
         self.messages = []
         self.encoding = tiktoken.get_encoding("cl100k_base")
@@ -225,6 +227,10 @@ class Agent:
             "messages": messages_to_send,
             "stream": True,
         }
+        if self.temperature is not None:
+            kwargs["temperature"] = self.temperature
+        if self.max_tokens is not None:
+            kwargs["max_tokens"] = self.max_tokens
         if self.provider == "openai":
             kwargs["stream_options"] = {"include_usage": True}
         
@@ -271,10 +277,15 @@ class Agent:
         self.last_history_tokens = self.token_counter.count_messages(self.messages)
         
         try:
-            response = self.client.chat.completions.create(
-                model=self.model,
-                messages=messages_to_send
-            )
+            kwargs = {
+                "model": self.model,
+                "messages": messages_to_send,
+            }
+            if self.temperature is not None:
+                kwargs["temperature"] = self.temperature
+            if self.max_tokens is not None:
+                kwargs["max_tokens"] = self.max_tokens
+            response = self.client.chat.completions.create(**kwargs)
         except Exception as e:
             if self.messages and self.messages[-1].get("role") == "user":
                 self.messages.pop()
