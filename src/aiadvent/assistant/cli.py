@@ -1,333 +1,188 @@
-"""CLI for developer assistant: RAG over project docs + MCP git context."""
+"""CLI for developer assistant with file tools via MCP + OpenAI function calling."""
 
 import asyncio
+import json
 import os
 import sys
 from pathlib import Path
 
+from openai import OpenAI
 from rich.console import Console
 from rich.markdown import Markdown
-from rich.live import Live
-from rich.spinner import Spinner
 
-from aiadvent.indexer.loader import load_directory, load_file
-from aiadvent.indexer.chunker import chunk_documents
-from aiadvent.indexer.embedder import get_embedder
-from aiadvent.indexer.store import VectorStore
-from aiadvent.indexer.rag import get_llm
 from aiadvent.agent.mcp import MCPClient
 from aiadvent.agent.mcp.config import MCPServerConfig
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
+FILES_SERVER = str(Path(__file__).resolve().parents[1] / "mcp_server" / "files_server.py")
+GIT_SERVER = str(Path(__file__).resolve().parents[1] / "mcp_server" / "git_server.py")
 
-
-def select_provider_and_model():
-    """Select LLM provider and model. Returns (api_key, model, base_url, provider) or None."""
-    print("\n=== Select LLM Provider ===")
-    print("1. OpenAI")
-    print("2. Ollama (local)")
-
-    while True:
-        choice = input("\nSelect provider (1/2): ").strip()
-        if choice in ("1", "2"):
-            break
-        print("Invalid choice.")
-
-    if choice == "1":
-        api_key = os.getenv("OPENAI_API_KEY")
-        if not api_key:
-            print("Error: Please set OPENAI_API_KEY environment variable")
-            return None
-        print("\nChoose model:")
-        print("1 - gpt-4o-mini")
-        print("2 - gpt-4o")
-        while True:
-            m = input("Enter choice: ").strip()
-            models = {"1": "gpt-4o-mini", "2": "gpt-4o"}
-            if m in models:
-                return api_key, models[m], None, "openai"
-            print("Invalid choice.")
-    else:
-        try:
-            import requests
-            resp = requests.get("http://localhost:11434/api/tags", timeout=5)
-            resp.raise_for_status()
-            ollama_models = [m["name"] for m in resp.json().get("models", [])]
-        except Exception:
-            print("Error: Cannot connect to Ollama. Is it running? (ollama serve)")
-            return None
-        if not ollama_models:
-            print("No models found. Pull one first: ollama pull llama3.2")
-            return None
-        print("\nAvailable Ollama models:")
-        for idx, name in enumerate(ollama_models, 1):
-            print(f"  {idx}. {name}")
-        while True:
-            m = input("\nSelect model: ").strip()
-            try:
-                model = ollama_models[int(m) - 1]
-                return "ollama", model, "http://localhost:11434/v1", "ollama"
-            except (ValueError, IndexError):
-                print("Invalid choice.")
-
-DEFAULT_INDEX_DIR = str(PROJECT_ROOT / "data" / "project_docs_index")
-GIT_SERVER_PATH = str(Path(__file__).resolve().parents[1] / "mcp_server" / "git_server.py")
-
-ASSISTANT_SYSTEM_PROMPT = """Ты — ассистент разработчика проекта. Отвечай на вопросы о проекте, используя предоставленный контекст из документации и git-информацию.
+SYSTEM_PROMPT = """Ты — ассистент разработчика проекта. У тебя есть доступ к файлам проекта через инструменты.
 
 Правила:
-- Используй контекст из документации для ответов
-- Если есть git-информация, учитывай её
+- Когда пользователь задаёт вопрос о коде — сам ищи и читай нужные файлы, не проси пользователя
+- Для поиска использований — используй search_in_files, затем read_file для контекста
+- Для генерации документации — сначала прочитай актуальный код, потом пиши файл
 - Отвечай на языке вопроса
-- Если информации недостаточно, честно скажи об этом"""
+- При записи файлов показывай что именно было записано
+- Можешь вызывать несколько инструментов последовательно для сложных задач"""
+
+MAX_TOOL_ROUNDS = 10
 
 
-def _get_index_dir(provider: str) -> str:
-    return os.path.join(DEFAULT_INDEX_DIR, provider)
+def _select_model():
+    """Select OpenAI model. Returns (api_key, model) or None."""
+    api_key = os.getenv("OPENAI_API_KEY")
+    if not api_key:
+        print("Error: set OPENAI_API_KEY environment variable")
+        return None
+    print("\nModel: 1-gpt-4o-mini  2-gpt-4o")
+    while True:
+        m = input("Choice [1]: ").strip() or "1"
+        models = {"1": "gpt-4o-mini", "2": "gpt-4o"}
+        if m in models:
+            return api_key, models[m]
+        print("Invalid.")
 
 
-def _ensure_index(provider: str) -> VectorStore:
-    """Load existing index or build from project docs."""
-    store = VectorStore()
-    index_dir = _get_index_dir(provider)
-
-    if os.path.exists(os.path.join(index_dir, "index.faiss")):
-        store.load(index_dir)
-        print(f"✓ RAG index loaded: {store.size} chunks ({provider})")
-        return store
-
-    print("📂 Building RAG index from project docs...")
-    docs = []
-
-    # Load README
-    readme = PROJECT_ROOT / "README.md"
-    if readme.exists():
-        doc = load_file(str(readme))
-        if doc:
-            docs.append(doc)
-
-    # Load pyproject.toml
-    pyproject = PROJECT_ROOT / "pyproject.toml"
-    if pyproject.exists():
-        doc = load_file(str(pyproject))
-        if doc:
-            docs.append(doc)
-
-    # Load scheduler README
-    sched_readme = PROJECT_ROOT / "src" / "aiadvent" / "scheduler" / "README.md"
-    if sched_readme.exists():
-        doc = load_file(str(sched_readme))
-        if doc:
-            docs.append(doc)
-
-    # Load source code
-    src_dir = PROJECT_ROOT / "src" / "aiadvent"
-    if src_dir.exists():
-        docs.extend(load_directory(str(src_dir)))
-
-    # Load tests
-    tests_dir = PROJECT_ROOT / "tests"
-    if tests_dir.exists():
-        docs.extend(load_directory(str(tests_dir)))
-
-    if not docs:
-        print("⚠️  No documents found for indexing.")
-        return store
-
-    print(f"   Loaded {len(docs)} files")
-
-    chunks = chunk_documents(docs, strategy="structural")
-    # Split oversized chunks (Ollama embed context limit ~8192 tokens ≈ 4000 chars)
-    MAX_CHUNK_CHARS = 4000
-    split_chunks = []
-    for c in chunks:
-        if len(c.text) > MAX_CHUNK_CHARS:
-            from aiadvent.indexer.chunker import chunk_fixed, Chunk
-            from aiadvent.indexer.loader import Document
-            sub = chunk_fixed(Document(text=c.text, metadata=c.metadata), chunk_size=MAX_CHUNK_CHARS, overlap=200)
-            split_chunks.extend(sub)
-        else:
-            split_chunks.append(c)
-    chunks = split_chunks
-    print(f"   {len(chunks)} chunks created")
-
-    embedder = get_embedder(provider)
-    if provider == "ollama":
-        # Check that embedding model is available
-        try:
-            import requests
-            resp = requests.get("http://localhost:11434/api/tags", timeout=5)
-            models = [m["name"] for m in resp.json().get("models", [])]
-            has_embed = any("nomic-embed-text" in m for m in models)
-            if not has_embed:
-                print(f"\n❌ Embedding model not found. Run:")
-                print(f"   ollama pull nomic-embed-text")
-                return store
-        except Exception:
-            print(f"\n❌ Cannot connect to Ollama. Is it running? (ollama serve)")
-            return store
-
-    try:
-        embeddings = embedder.embed([c.text for c in chunks])
-    except Exception as e:
-        if provider == "ollama":
-            print(f"\n❌ Embedding failed. Run: ollama pull nomic-embed-text")
-        else:
-            print(f"\n❌ Embedding failed. Check OPENAI_API_KEY.")
-        print(f"   Error: {e}")
-        return store
-    print(f"   Embeddings generated ({embedder.dimension()}d)")
-
-    store.build(chunks, embeddings, embedder.name())
-    index_dir = _get_index_dir(provider)
-    os.makedirs(index_dir, exist_ok=True)
-    store.save(index_dir)
-    print(f"✓ Index saved: {store.size} chunks")
-    return store
-
-
-async def _get_git_context(mcp_client: MCPClient) -> str:
-    """Fetch git context via MCP."""
-    parts = []
-    try:
-        branch = await mcp_client.call_tool("git_branch", {})
-        parts.append(f"Git branch: {branch}")
-    except Exception:
-        pass
-    try:
-        diff = await mcp_client.call_tool("git_diff", {})
-        parts.append(f"Git diff:\n{diff}")
-    except Exception:
-        pass
-    return "\n".join(parts) if parts else ""
-
-
-async def _init_git_mcp() -> MCPClient:
-    """Start and connect to git MCP server."""
+async def _connect_mcp(server_path: str) -> MCPClient:
     client = MCPClient()
-    await client.connect_stdio(
-        command=sys.executable,
-        args=[GIT_SERVER_PATH],
-    )
+    await client.connect_stdio(command=sys.executable, args=[server_path])
     return client
 
 
-def _ask_project(question: str, store: VectorStore, embedder, llm, git_context: str, console: Console):
-    """RAG search + git context → LLM → answer."""
-    question = question.encode('utf-8', errors='replace').decode('utf-8')
-    # RAG search
-    query_vec = embedder.embed([question])[0]
-    results = store.search(query_vec, top_k=5)
-    relevant = [(chunk, dist) for chunk, dist in results if dist <= 1.5]
+def _mcp_tools_to_openai(mcp_tools: list) -> list:
+    """Convert MCP tool definitions to OpenAI function calling format."""
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": t["name"],
+                "description": t["description"],
+                "parameters": t["inputSchema"],
+            },
+        }
+        for t in mcp_tools
+    ]
 
-    context_parts = []
-    if relevant:
-        for chunk, dist in relevant:
-            meta = chunk["metadata"]
-            source = f"{meta.get('title', '?')} | {meta.get('section', '')}"
-            context_parts.append(f"[{source}]\n{chunk['text']}")
 
-    rag_context = "\n\n---\n\n".join(context_parts) if context_parts else "Релевантная документация не найдена."
+async def _execute_tool(name: str, arguments: dict, clients: dict[str, MCPClient]) -> str:
+    """Execute a tool call against the right MCP client."""
+    for client in clients.values():
+        try:
+            return await client.call_tool(name, arguments)
+        except Exception:
+            continue
+    return f"Error: tool '{name}' not found"
 
-    user_prompt = f"Документация проекта:\n{rag_context}"
-    if git_context:
-        user_prompt += f"\n\nGit контекст:\n{git_context}"
-    user_prompt += f"\n\nВопрос: {question}"
 
-    answer = llm.generate(ASSISTANT_SYSTEM_PROMPT, user_prompt)
+async def _tool_calling_loop(client: OpenAI, model: str, messages: list, tools: list, mcp_clients: dict, console: Console) -> str:
+    """Run the tool calling loop: LLM → tool calls → LLM → ... → text response."""
+    for _ in range(MAX_TOOL_ROUNDS):
+        response = client.chat.completions.create(
+            model=model, messages=messages, tools=tools,
+        )
+        msg = response.choices[0].message
 
-    console.print(Markdown(answer))
+        # No tool calls — return text
+        if not msg.tool_calls:
+            return msg.content or ""
 
-    # Show sources
-    if relevant:
-        console.print("\n📚 Источники:", style="cyan")
-        for chunk, dist in relevant:
-            meta = chunk["metadata"]
-            console.print(f"   [{dist:.4f}] {meta.get('title', '?')} | {meta.get('section', '')}", style="dim")
-    print()
+        # Append assistant message with tool calls
+        messages.append(msg)
+
+        # Execute each tool call
+        for tc in msg.tool_calls:
+            fn = tc.function
+            console.print(f"  🔧 {fn.name}({fn.arguments})", style="dim")
+            args = json.loads(fn.arguments)
+            result = await _execute_tool(fn.name, args, mcp_clients)
+            messages.append({
+                "role": "tool",
+                "tool_call_id": tc.id,
+                "content": str(result).encode("utf-8", errors="replace").decode("utf-8"),
+            })
+
+    return "⚠️ Reached tool call limit. Partial results above."
 
 
 async def run_assistant():
-    """Main assistant loop."""
-    result = select_provider_and_model()
+    result = _select_model()
     if not result:
         return
-    api_key, model, base_url, provider = result
+    api_key, model = result
 
     console = Console()
+    openai_client = OpenAI(api_key=api_key)
 
-    # Init RAG
-    embedder_provider = "ollama" if provider == "ollama" else "openai"
-    store = _ensure_index(embedder_provider)
-    embedder = get_embedder(embedder_provider)
-    llm = get_llm(provider, model=model) if provider == "ollama" else get_llm("openai", model=model)
+    # Connect MCP servers
+    mcp_clients = {}
+    all_tools = []
+    for name, path in [("files", FILES_SERVER), ("git", GIT_SERVER)]:
+        try:
+            c = await _connect_mcp(path)
+            mcp_clients[name] = c
+            all_tools.extend(await c.list_tools())
+            console.print(f"  ✓ {name} server connected", style="dim green")
+        except Exception as e:
+            console.print(f"  ⚠ {name} server failed: {e}", style="dim red")
 
-    # Init Git MCP
-    git_client = None
-    git_context = ""
-    try:
-        print("🔌 Connecting to Git MCP server...")
-        git_client = await _init_git_mcp()
-        git_context = await _get_git_context(git_client)
-        print(f"✓ Git MCP connected")
-    except Exception as e:
-        print(f"⚠️  Git MCP unavailable: {e}")
+    openai_tools = _mcp_tools_to_openai(all_tools)
 
-    console.print(f"\n🤖 Developer Assistant ready. Provider: {provider} | Model: {model}", style="bold blue")
-    console.print("Commands: /ask <question> | /reindex | /help | /exit\n", style="dim")
+    console.print(f"\n🤖 File Assistant ready | {model} | {len(all_tools)} tools", style="bold blue")
+    console.print("Type your goal. /help for commands. /exit to quit.\n", style="dim")
+
+    messages = [{"role": "system", "content": SYSTEM_PROMPT}]
 
     try:
         while True:
-            console.print("> ", style="bold green", end="")
-            user_input = input().strip()
-
+            user_input = input("> ").strip()
             if not user_input:
                 continue
-
             if user_input in ("/exit", "/quit"):
-                print("Goodbye!")
                 break
-
             if user_input == "/help":
-                print("\n=== Assistant Commands ===")
-                print("  /ask <question>  - Ask about the project (uses RAG + git context)")
-                print("  /reindex         - Rebuild RAG index from project docs")
-                print("  /help            - Show this help")
-                print("  /exit            - Exit\n")
+                console.print(Markdown(
+                    "**Commands:** `/exit` — quit, `/clear` — reset conversation, `/tools` — list tools\n\n"
+                    "**Examples:**\n"
+                    "- найди все места где используется MCPClient\n"
+                    "- сгенерируй changelog на основе текущего кода\n"
+                    "- проверь все MCP серверы на соответствие единому стилю"
+                ))
+                continue
+            if user_input == "/clear":
+                messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+                console.print("✓ Conversation cleared.\n", style="dim")
+                continue
+            if user_input == "/tools":
+                for t in all_tools:
+                    console.print(f"  • {t['name']} — {t['description']}", style="dim")
+                print()
                 continue
 
-            if user_input == "/reindex":
-                import shutil
-                index_dir = _get_index_dir(embedder_provider)
-                if os.path.exists(index_dir):
-                    shutil.rmtree(index_dir)
-                store = _ensure_index(embedder_provider)
-                continue
+            messages.append({"role": "user", "content": user_input})
 
-            if user_input.startswith("/ask"):
-                question = user_input[4:].strip()
-                if not question:
-                    print("Usage: /ask <your question about the project>\n")
-                    continue
-
-                # Refresh git context
-                if git_client:
-                    try:
-                        git_context = await _get_git_context(git_client)
-                    except Exception:
-                        pass
-
-                console.print("🔍 Searching docs...", style="dim")
-                _ask_project(question, store, embedder, llm, git_context, console)
-                continue
-
-            print(f"Unknown command. Type /help for available commands.\n")
+            console.print("🔍 Working...", style="dim")
+            try:
+                answer = await _tool_calling_loop(
+                    openai_client, model, messages, openai_tools, mcp_clients, console,
+                )
+                messages.append({"role": "assistant", "content": answer})
+                console.print()
+                console.print(Markdown(answer))
+                console.print()
+            except Exception as e:
+                console.print(f"❌ Error: {e}", style="bold red")
 
     except KeyboardInterrupt:
-        print("\nGoodbye!")
+        print()
     finally:
-        if git_client:
-            await git_client.disconnect()
+        for c in mcp_clients.values():
+            try:
+                await c.disconnect()
+            except BaseException:
+                pass
+        print("Goodbye!")
 
 
 def start():
