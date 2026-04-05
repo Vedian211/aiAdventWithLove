@@ -33,6 +33,7 @@ dependencies = [
 
 [project.scripts]
 agent = "aiadvent.agent.cli:main"
+assistant = "aiadvent.assistant.cli:main"
 scheduler = "aiadvent.scheduler.cli:main"
 pipeline = "aiadvent.pipeline.cli:main"
 orchestrator = "aiadvent.orchestrator.cli:main"

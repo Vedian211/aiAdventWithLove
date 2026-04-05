@@ -12,7 +12,7 @@ class Document:
     metadata: dict = field(default_factory=dict)
 
 
-SUPPORTED_EXTENSIONS = {".md", ".txt", ".py", ".pdf"}
+SUPPORTED_EXTENSIONS = {".md", ".txt", ".py", ".pdf", ".toml"}
 
 
 def load_pdf(path: str) -> str:

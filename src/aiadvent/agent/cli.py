@@ -162,7 +162,7 @@ def select_provider_and_model():
             if m in models:
                 return api_key, models[m], None, "openai"
             print("Invalid choice.")
-    else:
+    elif choice == "2":
         # Ollama — list available models
         try:
             import requests
@@ -188,7 +188,7 @@ def select_provider_and_model():
                 return "ollama", model, "http://localhost:11434/v1", "ollama"
             except (ValueError, IndexError):
                 print("Invalid choice.")
-    else:
+    elif choice == "3":
         # Remote LLM server
         default_url = os.getenv("LLM_SERVER_URL", "")
         url = input(f"\nServer URL [{default_url or 'https://your-server:8000'}]: ").strip() or default_url
