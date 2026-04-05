@@ -139,10 +139,11 @@ def select_provider_and_model():
     print("\n=== Select LLM Provider ===")
     print("1. OpenAI")
     print("2. Ollama (local)")
+    print("3. Remote LLM server")
 
     while True:
-        choice = input("\nSelect provider (1/2): ").strip()
-        if choice in ("1", "2"):
+        choice = input("\nSelect provider (1/2/3): ").strip()
+        if choice in ("1", "2", "3"):
             break
         print("Invalid choice.")
 
@@ -185,6 +186,46 @@ def select_provider_and_model():
             try:
                 model = ollama_models[int(m) - 1]
                 return "ollama", model, "http://localhost:11434/v1", "ollama"
+            except (ValueError, IndexError):
+                print("Invalid choice.")
+    else:
+        # Remote LLM server
+        default_url = os.getenv("LLM_SERVER_URL", "")
+        url = input(f"\nServer URL [{default_url or 'https://your-server:8000'}]: ").strip() or default_url
+        if not url:
+            print("Error: No URL provided. Set LLM_SERVER_URL or enter manually.")
+            return None
+        api_key = input("API key: ").strip()
+        if not api_key:
+            print("Error: API key required.")
+            return None
+
+        try:
+            import requests
+            resp = requests.get(
+                f"{url}/v1/models",
+                headers={"Authorization": f"Bearer {api_key}"},
+                timeout=10,
+            )
+            resp.raise_for_status()
+            models = [m["id"] for m in resp.json().get("data", [])]
+        except Exception as e:
+            print(f"Error: Cannot connect to {url} — {e}")
+            return None
+
+        if not models:
+            print("No models available on remote server.")
+            return None
+
+        print("\nAvailable models:")
+        for idx, name in enumerate(models, 1):
+            print(f"  {idx}. {name}")
+
+        while True:
+            m = input("\nSelect model: ").strip()
+            try:
+                model = models[int(m) - 1]
+                return api_key, model, f"{url}/v1", "ollama"
             except (ValueError, IndexError):
                 print("Invalid choice.")
 
