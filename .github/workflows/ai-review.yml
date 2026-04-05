@@ -15,7 +15,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0  # full history for diff
+          fetch-depth: 0
+
+      - name: Fetch base branch
+        run: git fetch origin ${{ github.event.pull_request.base.ref }}
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -30,7 +33,7 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: |
           python -m aiadvent.reviewer.cli \
-            --base-branch ${{ github.event.pull_request.base.ref }} \
+            --base-branch origin/${{ github.event.pull_request.base.ref }} \
             --provider openai \
             --model gpt-4o-mini \
             --output review.md
