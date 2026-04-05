@@ -1,6 +1,27 @@
 # AI Advent With Love
 
-An advanced AI conversational agent with memory management, context optimization, and task tracking capabilities.
+An advanced AI conversational agent with memory management, context optimization, RAG, task tracking, and automated code review capabilities.
+
+## Architecture Overview
+
+```
+src/aiadvent/
+├── agent/          # Core conversational agent
+│   ├── core/       # HistoryManager — SQLite session persistence
+│   ├── memory/     # Memory strategies (sliding window, sticky facts, branching, memory layers)
+│   ├── features/   # UserProfile, InvariantsManager
+│   ├── state/      # TaskStateMachine, TransitionController
+│   ├── mcp/        # MCPClient — Model Context Protocol integration
+│   └── utils/      # TokenCounter, CompletionValidator, ApprovalGates
+├── assistant/      # Developer assistant CLI (RAG + git context)
+├── reviewer/       # Automated AI code review for PRs
+├── indexer/        # RAG pipeline: loading, chunking, embedding, vector search, reranking
+├── orchestrator/   # Multi-server MCP orchestrator with tool-call loop
+├── pipeline/       # MCP pipeline: search → summarize → save
+├── scheduler/      # Background task scheduler with worker
+├── server/         # Private LLM API Gateway (FastAPI proxy to Ollama)
+└── mcp_server/     # MCP servers (git, pipeline, scheduler)
+```
 
 ## Prerequisites
 
@@ -31,287 +52,224 @@ For local LLM (Ollama) — no API key needed.
 
 ### 4. Local LLM Setup (Ollama)
 
-Install and start Ollama:
 ```bash
-# Install (macOS)
 brew install ollama
-
-# Start the server
 ollama serve
-
-# Pull a model
 ollama pull llama3.2
 ```
 
 When starting the agent, select "Ollama (local)" as the provider. The app will list all locally available models.
 
-Local LLM uses a token limit of 8192 (vs 5000 for OpenAI). No internet connection or API keys required.
+## CLI Tools
 
-## Usage
+| Command | Description |
+|---------|-------------|
+| `agent` | Interactive conversational agent with sessions, profiles, memory strategies |
+| `assistant start` | Developer assistant — RAG over project docs + git context |
+| `reviewer` | AI code reviewer — analyzes git diff with RAG context |
+| `scheduler start` | Background worker for scheduled tasks and reminders |
+| `pipeline "query"` | MCP pipeline: search → summarize → save to file |
+| `orchestrator` | Multi-MCP-server orchestrator with tool-call loop |
+| `indexer` | Build/manage RAG vector indexes |
+| `llm-server` | Private LLM API Gateway (FastAPI proxy to Ollama) |
 
-The project provides four main CLI tools:
+---
 
-### Agent (Main Interactive CLI)
+## Core Modules
+
+### Agent (`agent/agent.py` → class `Agent`)
+
+Central conversational agent that wraps LLM interactions with session management, memory strategies, and tool integration.
+
+**Key responsibilities:**
+- Manages conversation history and token counting via `tiktoken`
+- Supports OpenAI and Ollama providers (auto-configures token limits: 5000 for OpenAI, 8192 for Ollama)
+- Integrates RAG search — injects relevant documentation context into prompts via `_inject_rag_context()`
+- Connects to MCP servers for tool calling (`init_mcp()`, `call_mcp_tool()`)
+- Enforces invariants — checks user requests against constraints before processing
+- Detects task phases automatically (planning → execution → validation → done)
+- Supports 4 memory strategies selected at init via `strategy` parameter
+
+**Constructor parameters:**
+- `api_key`, `model`, `provider` — LLM configuration
+- `strategy` — one of `sliding_window`, `sticky_facts`, `branching`, `memory_layers`
+- `rag_store`, `rag_embedder` — optional RAG integration
+- `mcp_server_configs` — list of MCP servers to connect to
+
+### Memory Strategies (`agent/memory/`)
+
+| Class | Strategy | How it works |
+|-------|----------|-------------|
+| `ContextCompressor` | `sliding_window` | Keeps recent messages in full, compresses older ones into summaries via LLM |
+| `StickyFactsManager` | `sticky_facts` | Extracts key facts (goals, constraints, decisions) from conversation; facts persist across context resets |
+| `BranchingManager` | `branching` | Creates checkpoints and branches; switch between conversation branches without losing history |
+| `MemoryManager` + `LongTermMemoryManager` | `memory_layers` | Combines long-term memory with sticky facts; auto-extracts user profile and stores solutions across sessions |
+
+### Task State Machine (`agent/state/task_state.py` → class `TaskStateMachine`)
+
+Tracks task execution through phases: **planning → execution → validation → done**.
+
+- `detect_and_update(user_input, ai_response)` — auto-detects phase from conversation
+- `transition_to_next_phase()` — explicit phase transition
+- `get_confirmation_prompt()` — generates phase-appropriate confirmation
+- State persists across session restarts via `HistoryManager`
+- Optional strict enforcement via `InvariantsManager` (prevents skipping phases)
+
+### Invariants (`agent/features/invariants.py` → class `InvariantsManager`)
+
+Unchangeable constraints that guide AI reasoning. When a user request violates an invariant, the agent refuses with an explanation.
+
+- Categories: Architecture, Technical, Stack, Business rules
+- Priority levels: Critical, High, Medium
+- `check_violation(session_id, context)` → `(violates, violated_list, explanation)`
+- Stored in SQLite, persist across sessions
+
+### User Profiles (`agent/features/user_profile.py` → class `UserProfile`)
+
+Personalizes AI responses based on user preferences:
+- Communication style (formal/casual/technical)
+- Response format (concise/detailed/structured)
+- Language, domain expertise, custom constraints
+- Linked to sessions, enhances system prompt via `get_system_prompt_enhancement()`
+
+---
+
+## RAG Pipeline (`indexer/`)
+
+Retrieval-Augmented Generation pipeline for grounding LLM answers in project documentation and code.
+
+### Components
+
+| Class | File | Purpose |
+|-------|------|---------|
+| `Document` | `loader.py` | Loaded file with text + metadata. Supports `.md`, `.py`, `.txt`, `.pdf`, `.toml` |
+| `Chunk` | `chunker.py` | Text fragment with metadata. Two strategies: `fixed` (character windows with overlap) and `structural` (by headers/functions/paragraphs) |
+| `Embedder` | `embedder.py` | Abstract embedding interface. Implementations: `OpenAIEmbedder` (text-embedding-3-small), `OllamaEmbedder` (nomic-embed-text) |
+| `VectorStore` | `store.py` | FAISS index + JSON metadata. `build()`, `search()`, `save()`, `load()` |
+| `Reranker` | `reranker.py` | Post-retrieval reranking. Strategies: `ThresholdFilter`, `HeuristicReranker` (keyword + distance), `CrossEncoderReranker` (LLM scoring) |
+| `LLM` | `rag.py` | Abstract LLM interface for RAG. `OpenAILLM`, `OllamaLLM`. `ask_rag()` — full pipeline: search → augment → generate |
+
+### RAG Flow
+
+```
+Question → (optional rewrite) → Embed → FAISS search → (optional rerank) → Build context → LLM → Structured answer with quotes
+```
+
+---
+
+## Automated Code Review (`reviewer/`)
+
+AI-powered pull request review that runs as a GitHub Action.
+
+### How it works
+
+1. GitHub Action triggers on `pull_request` (opened/synchronize)
+2. `reviewer` CLI gets `git diff` between base branch and HEAD
+3. Reads changed file contents
+4. Builds RAG index from project docs and source code
+5. Searches for relevant context (documentation, related code)
+6. Sends diff + file contents + RAG context to LLM with code review prompt
+7. LLM returns structured review: bugs, architectural issues, recommendations
+8. Result is posted as a PR comment via `gh pr comment`
+
+### Local usage
+
 ```bash
-agent
-```
-Interactive conversational agent with session management, profiles, and memory strategies.
+# Review current branch vs main
+python -m aiadvent.reviewer.cli --base-branch main
 
-### Scheduler (Background Task Manager)
-```bash
-scheduler start
-```
-Background worker for scheduled tasks, reminders, and periodic data collection. See [Scheduler Documentation](src/aiadvent/scheduler/README.md) for details.
+# Save to file
+python -m aiadvent.reviewer.cli --base-branch main --output review.md
 
-## Features
-
-### Session Management
-
-The agent supports persistent conversation sessions:
-
-- **Create Sessions**: Start new conversations with different contexts
-- **Load Sessions**: Resume previous conversations with full history
-- **Switch Sessions**: Move between different conversation threads
-- **Delete Sessions**: Remove unwanted sessions
-
-Sessions are stored in SQLite database (`src/aiadvent/history/conversations.db`) and persist across restarts.
-
-### Memory Strategies
-
-The agent supports multiple memory management strategies to handle context window limits:
-
-#### 1. Sliding Window (Default)
-- Keeps recent messages in full detail
-- Optionally compresses older messages into summaries
-- Toggle compression: `/compression [on|off|status]`
-
-#### 2. Sticky Facts
-- Extracts and preserves key facts from conversations
-- Facts persist across context window resets
-- View stored facts: `/facts`
-- Categories: goal, constraints, preferences, decisions, agreements
-
-#### 3. Branching
-- Create checkpoints at any point in conversation
-- Branch from checkpoints to explore alternatives
-- Switch between branches without losing history
-- Commands:
-  - `/checkpoint <name>` - Create checkpoint
-  - `/checkpoint` - List checkpoints
-  - `/branch` - List branches
-  - `/branch create <checkpoint_id>` - Create branch
-  - `/branch switch <branch_id>` - Switch branch
-
-#### 4. Memory Layers
-- Combines long-term memory with sticky facts
-- Automatically extracts user profile information
-- Stores solutions and knowledge across sessions
-
-### Token Counting
-The agent tracks and displays token usage for each conversation exchange:
-
-- **Prompt Tokens**: Tokens in the current user message
-- **History Tokens**: Total tokens in the full conversation history (including system prompt, all messages)
-- **Response Tokens**: Tokens in the AI model's response
-
-After each response, you'll see:
-```
-[Tokens - Prompt: 15 | History: 342 | Response: 87]
+# Use Ollama locally
+python -m aiadvent.reviewer.cli --base-branch main --provider ollama --model llama3.2
 ```
 
-### Model Configuration
-- **Model**: gpt-4o-mini (5,000 token context window)
-- **Warning Threshold**: 80% (4,000 tokens)
-- When approaching the limit, use `/clear` to reset conversation history
+### GitHub Actions setup
 
-### Available Commands
+1. Add `OPENAI_API_KEY` to repository **Settings → Secrets → Actions**
+2. The workflow file `.github/workflows/ai-review.yml` triggers automatically on PRs
+3. Review appears as a PR comment within ~1-2 minutes
 
-The agent CLI supports the following commands:
+### Key classes
 
-**General:**
-- `/help` - Show help message with all commands
-- `/exit` or `/quit` - Exit the session
-- `/clear` - Clear conversation history
-- `/state` - Show current task state
-- `/sessions` - Switch to another session
-- `/delete` - Delete a session
+| Class/Function | File | Purpose |
+|---------------|------|---------|
+| `review_pr()` | `reviewer.py` | Core: takes diff + files + RAG store → returns `ReviewResult` |
+| `get_pr_diff()` | `reviewer.py` | Runs `git diff base...HEAD` |
+| `search_rag_context()` | `reviewer.py` | Searches vector index for context relevant to changes |
+| `run_review()` | `cli.py` | Full pipeline: diff → index → LLM → output |
 
-**Personalization:**
-- `/profile create` - Create new user profile
-- `/profile list` - List all profiles
-- `/profile switch <id>` - Switch to different profile
-- `/profile show` - Show current profile settings
-- `/profile clear` - Delete all profiles
+---
 
-**Invariants:**
-- `/invariant add` - Add new invariant
-- `/invariant list [category]` - List all or filtered invariants
-- `/invariant show <id>` - Show invariant details
-- `/invariant delete <id>` - Delete an invariant
+## MCP Integration (`agent/mcp/`, `mcp_server/`)
 
-**Strategy-Specific Commands:**
+[Model Context Protocol](https://modelcontextprotocol.io/) integration for tool calling.
+
+### MCP Servers (provided)
+
+| Server | File | Tools |
+|--------|------|-------|
+| Git | `mcp_server/git_server.py` | `git_branch`, `git_diff`, `git_list_files` |
+| Pipeline | `mcp_server/pipeline_server.py` | `search`, `summarize`, `save_to_file` |
+| Scheduler | `mcp_server/scheduler_server.py` | Task management tools |
+
+### Orchestrator (`orchestrator/orchestrator.py` → class `Orchestrator`)
+
+Connects to multiple MCP servers simultaneously, exposes all tools to OpenAI function calling, and runs an autonomous tool-call loop until the model produces a final answer.
+
+```
+User message → OpenAI (with tools) → tool_call → MCP server → result → OpenAI → ... → final answer
+```
+
+---
+
+## LLM API Gateway (`server/`)
+
+Private FastAPI proxy to Ollama with OpenAI-compatible API format.
+
+- Authentication via `Authorization: Bearer <key>` header
+- Rate limiting via `slowapi` (configurable, default: 10/minute)
+- Context length enforcement (default: 8192 tokens)
+- Streaming support
+- Endpoints: `GET /health`, `GET /v1/models`, `POST /v1/chat/completions`
+
+Configuration via environment variables: `OLLAMA_BASE_URL`, `LLM_API_KEY`, `RATE_LIMIT`, `MAX_CONTEXT_TOKENS`.
+
+---
+
+## Scheduler (`scheduler/`)
+
+Background task execution system.
+
+| Class | Purpose |
+|-------|---------|
+| `TaskScheduler` | Manages tasks: add reminders, periodic tasks, get due tasks, reschedule |
+| `SchedulerWorker` | Async worker loop: checks for due tasks, executes them, handles errors |
+| `SchedulerStorage` | SQLite persistence for tasks and execution results |
+
+Supports task types: `reminder` (one-time) and `data_collection` (periodic). See [Scheduler Documentation](src/aiadvent/scheduler/README.md).
+
+---
+
+## Session Management
+
+Sessions are stored in SQLite (`src/aiadvent/history/conversations.db`) and persist across restarts.
+
+- Create, load, switch, delete sessions
+- Each session stores: messages, strategy, model, system prompt, task state, sticky facts, invariants, user profile link
+
+---
+
+## Available Agent Commands
+
+**General:** `/help`, `/exit`, `/quit`, `/clear`, `/state`, `/sessions`, `/delete`
+
+**Personalization:** `/profile create|list|switch|show|clear`
+
+**Invariants:** `/invariant add|list|show|delete`
+
+**Strategy-specific:**
 - Sliding Window: `/compression [on|off|status]`
 - Sticky Facts: `/facts`
-- Branching: `/checkpoint`, `/branch` (see Branching section above)
-
-### Testing Token Counting
-Run test scenarios to validate token counting:
-```bash
-python tests/test_token_scenarios.py
-```
-
-**Test Scenarios:**
-- **Scenario A**: Short dialog (1-2 exchanges) - validates basic counting
-- **Scenario B**: Long dialog (below 8K limit) - validates accumulation and warnings
-- **Scenario C**: Exceeded limit - demonstrates API behavior when limit exceeded
-
-## User Personalization
-
-The agent supports user profiles for personalized AI responses. Profiles allow you to customize:
-
-- **Communication Style**: Formal, casual, or technical
-- **Response Format**: Concise, detailed, or structured
-- **Language**: English, Russian, or Ukrainian
-- **Constraints**: Custom rules (e.g., no code examples, bullet points only)
-- **Preferences**: Additional settings (e.g., emoji usage)
-- **Domain Expertise**: Your areas of expertise for adjusted technical depth
-
-### Profile Commands
-
-Create and manage profiles using these commands:
-
-```bash
-/profile create       # Create a new profile interactively
-/profile list         # List all available profiles
-/profile switch <id>  # Switch to a different profile
-/profile show         # Display current profile settings
-```
-
-### Profile Selection
-
-When starting a session:
-1. Select or create a conversation session
-2. Choose a user profile (or skip to use default)
-3. The profile automatically enhances the AI's system prompt
-
-Profiles are linked to sessions and persist across restarts.
-
-### Testing Personalization
-
-Run test scenarios to validate personalization:
-```bash
-python tests/test_personalization.py
-```
-
-**Test Scenarios:**
-- **Formal vs Casual**: Compare response styles
-- **Language Preference**: Test Russian language responses
-- **Constraints**: Verify no-code and bullet-point constraints
-- **Persistence**: Validate profile loading across sessions
-
-## Task State Machine
-
-The agent includes a Task State Machine that tracks task execution progress through distinct phases:
-
-### States
-- **planning** - Agent is analyzing requirements and creating a plan
-- **execution** - Agent is actively executing the plan
-- **validation** - Agent is verifying results
-- **done** - Task completed
-
-### Features
-- **Automatic Detection**: State transitions are detected from agent responses
-- **Progress Display**: Current state shown in CLI prompt (e.g., `[Planning 2/5] >`)
-- **Persistence**: State survives session restarts
-- **Pause/Resume**: Continue tasks without re-explaining previous steps
-
-### Commands
-
-```bash
-/state    # Display current task state
-```
-
-### State Display
-
-The CLI prompt shows the current state:
-```
-[15%] [Execution 2/5] >    # With step count
-[15%] [Validation] >       # Without step count
-[15%] >                    # No active task
-```
-
-### Testing Task State
-
-Run test scenarios to validate task state machine:
-```bash
-python tests/test_task_state.py
-```
-
-**Test Scenarios:**
-- **State Progression**: Validates transitions through all phases
-- **Persistence**: Verifies state survives session restarts
-- **Pause and Resume**: Tests resuming without repetition
-- **Display Format**: Validates state display formatting
-
-## Invariants
-
-The agent supports invariants - unchangeable constraints that guide AI reasoning and prevent violations of architectural, technical, or business rules.
-
-### Features
-
-- **Proactive Enforcement**: User requests are checked against invariants before processing
-- **Clear Refusals**: When violations are detected, the agent explains which invariant was violated and why
-- **Persistence**: Invariants are stored in the database and persist across sessions
-- **Categories**: Architecture, Technical, Stack, Business rules
-- **Priority Levels**: Critical, High, Medium
-
-### Commands
-
-```bash
-/invariant add              # Add new invariant interactively
-/invariant list [category]  # List all or filtered invariants
-/invariant show <id>        # Show detailed invariant information
-/invariant delete <id>      # Delete an invariant
-```
-
-### Usage Example
-
-```bash
-# Add an invariant
-/invariant add
-
-# Follow prompts:
-Category: 1 (Architecture)
-Title: Microservices Only
-Description: All solutions must use microservices architecture
-Rationale: Company standard for scalability
-Priority: 1 (Critical)
-
-# Now try to violate it
-> Can you help me build a monolithic Flask app?
-
-# Agent will refuse:
-❌ Cannot proceed - Invariant Violation
-
-Your request conflicts with the following invariant(s):
-- Microservices Only
-
-Explanation: Your request asks for a monolithic application, 
-which violates the architectural constraint...
-```
-
-### Testing Invariants
-
-Run test scenarios to validate invariant enforcement:
-```bash
-python tests/test_invariants.py
-```
-
-**Test Scenarios:**
-- **Architecture Invariant**: Tests microservices-only constraint
-- **Technical Stack Invariant**: Tests Python/PostgreSQL-only constraint
-- **Business Rules Invariant**: Tests GDPR compliance enforcement
-- **Multiple Invariants**: Tests enforcement of multiple constraints
-- **Persistence**: Verifies invariants survive session restarts
-
-Each test includes 10+ message exchanges with real API calls to verify proper enforcement.
+- Branching: `/checkpoint [name]`, `/branch [create|switch|list]`
