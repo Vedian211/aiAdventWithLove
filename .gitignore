@@ -71,4 +71,19 @@ dmypy.json
 # Pyre type checker
 .pyre/
 
+# Conversation history database
+src/aiadvent/history/
+
+# Scheduler database
+scheduler.db
+demo_scheduler.db
+
+# Output artifacts
+output/
+
+# Test scripts
+test_*.py
+demo_cli.sh
+create_test_sessions.py
+
 scratchpad.md
